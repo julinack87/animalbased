@@ -1,0 +1,5 @@
+{
+  "name": "Busca TACO",
+  "description": "Aplicativo de busca rápida de macronutrientes da Tabela TACO.",
+  "requestFramePermissions": ["camera"]
+}
