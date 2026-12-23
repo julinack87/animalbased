@@ -1,8 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Search, X, ChevronLeft, Plus, Minus, Home, Book, PieChart, Sun, Moon, PlusCircle, ScanLine, Sparkles } from 'lucide-react';
+import { Search, X, ChevronLeft, Plus, Minus, Home, Book, PieChart, Sun, Moon, PlusCircle, ScanLine } from 'lucide-react';
 import tacoData from './data.json';
 import BarcodeScanner from './components/BarcodeScanner';
-import AnimalBasedAssistant from './components/AnimalBasedAssistant';
 
 interface Food {
   id: number | string;
@@ -11,8 +10,57 @@ interface Food {
   protein_g: number | string;
   lipid_g: number | string;
   carbohydrate_g: number | string;
-  source?: 'taco' | 'openfoodfacts' | 'usda' | 'ibge';
+  source?: 'taco' | 'tbca' | 'openfoodfacts' | 'usda' | 'ibge';
 }
+
+type SourceFilter = 'all' | 'taco' | 'tbca' | 'openfoodfacts' | 'usda';
+
+const SOURCE_META: Record<NonNullable<Food['source']>, {
+  label: string;
+  border: string;
+  badgeLight: string;
+  badgeDark: string;
+}> = {
+  taco: {
+    label: 'TACO',
+    border: 'border-emerald-500',
+    badgeLight: 'bg-emerald-100 text-emerald-800',
+    badgeDark: 'bg-emerald-900/50 text-emerald-300',
+  },
+  tbca: {
+    label: 'TBCA USP',
+    border: 'border-amber-500',
+    badgeLight: 'bg-amber-100 text-amber-800',
+    badgeDark: 'bg-amber-900/50 text-amber-300',
+  },
+  openfoodfacts: {
+    label: 'Open Food Facts',
+    border: 'border-blue-500',
+    badgeLight: 'bg-blue-100 text-blue-800',
+    badgeDark: 'bg-blue-900/50 text-blue-300',
+  },
+  usda: {
+    label: 'USDA',
+    border: 'border-purple-500',
+    badgeLight: 'bg-purple-100 text-purple-800',
+    badgeDark: 'bg-purple-900/50 text-purple-300',
+  },
+  ibge: {
+    label: 'IBGE',
+    border: 'border-cyan-500',
+    badgeLight: 'bg-cyan-100 text-cyan-800',
+    badgeDark: 'bg-cyan-900/50 text-cyan-300',
+  },
+};
+
+const normalizeStr = (s: string) => {
+  let norm = s.toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  // Padroniza as várias escritas de mussarela
+  norm = norm.replace(/mussarela|mucarela|mozzarella|mozarela/g, 'mussarela');
+  return norm.trim();
+};
 
 interface ConsumedItem {
   id: string;
@@ -21,7 +69,7 @@ interface ConsumedItem {
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<'home' | 'diary' | 'search' | 'assistant'>('home');
+  const [activeTab, setActiveTab] = useState<'home' | 'diary' | 'search'>('home');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedFood, setSelectedFood] = useState<Food | null>(null);
   const [grams, setGrams] = useState<number>(100);
@@ -36,15 +84,45 @@ export default function App() {
   // Tema Escuro
   const [isDarkMode, setIsDarkMode] = useState(false);
 
-  // Open Food Facts API
+  // Open Food Facts / USDA API
   const [apiResults, setApiResults] = useState<Food[]>([]);
   const [isSearchingApi, setIsSearchingApi] = useState(false);
   const [isScanning, setIsScanning] = useState(false);
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
+
+  // Tabela TBCA USP (carregada sob demanda de /tbcaData.json)
+  const [tbcaData, setTbcaData] = useState<Food[]>([]);
+  const [isLoadingTbca, setIsLoadingTbca] = useState(false);
   
   // Estado para edição
   const [editingItem, setEditingItem] = useState<ConsumedItem | null>(null);
 
-  const data: Food[] = useMemo(() => tacoData as Food[], []);
+  const data: Food[] = useMemo(
+    () => (tacoData as Food[]).map((food) => ({ ...food, source: 'taco' as const })),
+    []
+  );
+
+  // Carregar TBCA USP ao iniciar
+  useEffect(() => {
+    let active = true;
+    const loadTbca = async () => {
+      setIsLoadingTbca(true);
+      try {
+        const res = await fetch('/tbcaData.json');
+        if (!res.ok) throw new Error('Falha ao carregar TBCA USP');
+        const json = await res.json();
+        if (active && Array.isArray(json)) {
+          setTbcaData(json.map((food: Food) => ({ ...food, source: 'tbca' as const })));
+        }
+      } catch (e) {
+        console.error('Erro ao carregar tabela TBCA USP', e);
+      } finally {
+        if (active) setIsLoadingTbca(false);
+      }
+    };
+    loadTbca();
+    return () => { active = false; };
+  }, []);
 
   // Carregar dados do localStorage
   useEffect(() => {
@@ -88,29 +166,28 @@ export default function App() {
     if (selectedFood && !editingItem) setGrams(100);
   }, [selectedFood, editingItem]);
 
-  // Filtro de busca
+  // Filtro de busca local (TACO + TBCA USP)
   const filteredData = useMemo(() => {
-    if (!data || data.length === 0) return [];
+    if (sourceFilter === 'openfoodfacts' || sourceFilter === 'usda') return [];
     if (!searchQuery.trim()) return [];
-    
-    // Normalização aprimorada: agrupa variações de mussarela
-    const normalizeStr = (s: string) => {
-      let norm = s.toLowerCase()
-        .normalize("NFD")
-        .replace(/[\u0300-\u036f]/g, "");
-      
-      // Padroniza as várias escritas de mussarela
-      norm = norm.replace(/mussarela|mucarela|mozzarella|mozarela/g, 'mussarela');
-      
-      return norm.trim();
-    };
+
+    let pool: Food[] = [];
+    if (sourceFilter === 'taco') {
+      pool = data;
+    } else if (sourceFilter === 'tbca') {
+      pool = tbcaData;
+    } else {
+      pool = [...data, ...tbcaData];
+    }
+
+    if (pool.length === 0) return [];
 
     const query = normalizeStr(searchQuery);
     const queryTerms = query.split(/\s+/).filter(term => term.length > 0);
     
     if (queryTerms.length === 0) return [];
 
-    const scoredResults = data.map(food => {
+    const scoredResults = pool.map(food => {
       if (!food || !food.description) return { food, score: 0 };
       const desc = normalizeStr(food.description);
       
@@ -136,13 +213,20 @@ export default function App() {
     return scoredResults
       .sort((a, b) => b.score - a.score || a.food.description.length - b.food.description.length)
       .map(item => item.food)
-      .slice(0, 50);
-  }, [data, searchQuery]);
+      .slice(0, 60);
+  }, [data, tbcaData, searchQuery, sourceFilter]);
 
-  // Busca na API Open Food Facts
+  // Busca nas APIs externas (Open Food Facts + USDA)
   useEffect(() => {
     const trimmedQuery = searchQuery.trim();
     
+    // Não consulta APIs externas se o filtro for apenas tabela local
+    if (sourceFilter === 'taco' || sourceFilter === 'tbca') {
+      setApiResults([]);
+      setIsSearchingApi(false);
+      return;
+    }
+
     // Se a busca estiver vazia ou for muito curta, limpa os resultados
     if (!trimmedQuery || trimmedQuery.length < 3) {
       setApiResults([]);
@@ -150,66 +234,73 @@ export default function App() {
       return;
     }
 
+    const controller = new AbortController();
+    let cancelled = false;
+
     const searchApi = async () => {
       setIsSearchingApi(true);
       try {
         const isBarcode = /^\d+$/.test(trimmedQuery) && trimmedQuery.length >= 8;
-        
-        // Normalização similar para o filtro da API
-        const normalizeStr = (s: string) => {
-          let norm = s.toLowerCase()
-            .normalize("NFD")
-            .replace(/[\u0300-\u036f]/g, "");
-          norm = norm.replace(/mussarela|mucarela|mozzarella|mozarela/g, 'mussarela');
-          return norm.trim();
-        };
+        const shouldSearchOff = sourceFilter === 'all' || sourceFilter === 'openfoodfacts';
+        const shouldSearchUsda = !isBarcode && (sourceFilter === 'all' || sourceFilter === 'usda');
 
-        const queryTerms = normalizeStr(trimmedQuery).split(/\s+/);
-        
-        let url = `https://br.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(trimmedQuery)}&search_simple=1&action=process&json=1&page_size=24`;
-        
-        if (isBarcode) {
-          url = `https://world.openfoodfacts.org/api/v0/product/${trimmedQuery}.json`;
-        }
-
-        let openFoodFactsProducts = [];
+        let openFoodFactsProducts: any[] = [];
         let usdaProducts: Food[] = [];
-        
-        try {
-          const res = await fetch(url);
-          if (res.ok) {
-            const json = await res.json();
-            if (isBarcode && json.product) openFoodFactsProducts = [json.product];
-            else if (json.products) openFoodFactsProducts = json.products;
-          }
-        } catch(e) { console.error("OpenFoodFacts Error", e); }
 
-        // Busca na USDA (apenas se não for código de barras)
-        if (!isBarcode) {
-          try {
-            const usdaRes = await fetch(`https://api.nal.usda.gov/fdc/v1/foods/search?api_key=DEMO_KEY&query=${encodeURIComponent(trimmedQuery)}&pageSize=15`);
-            if (usdaRes.ok) {
-              const usdaJson = await usdaRes.json();
-              if (usdaJson.foods) {
-                usdaProducts = usdaJson.foods.map((pf: any) => {
-                  const getNutrient = (name: string) => {
-                    const nut = pf.foodNutrients?.find((n: any) => n.nutrientName?.toLowerCase().includes(name.toLowerCase()));
-                    return nut ? nut.value : 0;
-                  };
-                  return {
-                    id: `usda_${pf.fdcId}`,
-                    description: pf.description,
-                    energy_kcal: getNutrient('energy'),
-                    protein_g: getNutrient('protein'),
-                    lipid_g: getNutrient('lipid'),
-                    carbohydrate_g: getNutrient('carbohydrate'),
-                    source: 'usda'
-                  } as Food;
-                });
-              }
-            }
-          } catch(e) { console.error("USDA Error", e); }
+        const tasks: Promise<void>[] = [];
+
+        if (shouldSearchOff) {
+          const url = isBarcode
+            ? `https://world.openfoodfacts.org/api/v0/product/${trimmedQuery}.json`
+            : `https://br.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(trimmedQuery)}&search_simple=1&action=process&json=1&page_size=24`;
+
+          tasks.push(
+            fetch(url, { signal: controller.signal })
+              .then(async (res) => {
+                if (!res.ok) return;
+                const json = await res.json();
+                if (isBarcode && json.product) openFoodFactsProducts = [json.product];
+                else if (json.products) openFoodFactsProducts = json.products;
+              })
+              .catch((e) => {
+                if (e?.name !== 'AbortError') console.error('OpenFoodFacts Error', e);
+              })
+          );
         }
+
+        if (shouldSearchUsda) {
+          tasks.push(
+            fetch(`https://api.nal.usda.gov/fdc/v1/foods/search?api_key=DEMO_KEY&query=${encodeURIComponent(trimmedQuery)}&pageSize=15`, { signal: controller.signal })
+              .then(async (res) => {
+                if (!res.ok) return;
+                const usdaJson = await res.json();
+                if (usdaJson.foods) {
+                  usdaProducts = usdaJson.foods.map((pf: any) => {
+                    const getNutrient = (name: string) => {
+                      const nut = pf.foodNutrients?.find((n: any) => n.nutrientName?.toLowerCase().includes(name.toLowerCase()));
+                      return nut ? nut.value : 0;
+                    };
+                    return {
+                      id: `usda_${pf.fdcId}`,
+                      description: pf.description,
+                      energy_kcal: getNutrient('energy'),
+                      protein_g: getNutrient('protein'),
+                      lipid_g: getNutrient('lipid'),
+                      carbohydrate_g: getNutrient('carbohydrate'),
+                      source: 'usda' as const
+                    };
+                  });
+                }
+              })
+              .catch((e) => {
+                if (e?.name !== 'AbortError') console.error('USDA Error', e);
+              })
+          );
+        }
+
+        await Promise.all(tasks);
+
+        if (cancelled) return;
 
         let mappedResults: Food[] = [];
         if (openFoodFactsProducts && openFoodFactsProducts.length > 0) {
@@ -234,21 +325,26 @@ export default function App() {
           }).filter((p: Food) => p.description !== 'Produto sem nome');
         }
 
-        const finalResults = [...mappedResults, ...usdaProducts];
-        setApiResults(finalResults);
+        setApiResults([...mappedResults, ...usdaProducts]);
       } catch (error) {
-        console.error("Erro ao buscar na API", error);
-        setApiResults([]);
+        if (!cancelled) {
+          console.error('Erro ao buscar na API', error);
+          setApiResults([]);
+        }
       } finally {
-        setIsSearchingApi(false);
+        if (!cancelled) setIsSearchingApi(false);
       }
     };
 
     const timeoutId = setTimeout(() => {
       searchApi();
-    }, 500); // Debounce de 500ms
-    return () => clearTimeout(timeoutId);
-  }, [searchQuery]);
+    }, 500);
+    return () => {
+      cancelled = true;
+      controller.abort();
+      clearTimeout(timeoutId);
+    };
+  }, [searchQuery, sourceFilter]);
 
   // Funções de cálculo numérico
   const getNumericValue = (val: any, weight: number) => {
@@ -485,7 +581,41 @@ export default function App() {
     );
   };
 
+  const renderFoodItem = (food: Food) => {
+    const sourceKey = food.source || 'taco';
+    const meta = SOURCE_META[sourceKey] || SOURCE_META.taco;
+    return (
+      <button
+        key={food.id}
+        onClick={() => setSelectedFood(food)}
+        className={`w-full text-left p-4 ${bgHover} transition-colors flex items-center justify-between border-l-4 ${meta.border}`}
+      >
+        <div className="pr-4">
+          <h3 className={`font-semibold ${textMain}`}>
+            {food.description}
+            <span className={`text-[10px] ml-2 px-2 py-0.5 rounded-full ${isDarkMode ? meta.badgeDark : meta.badgeLight} uppercase font-bold tracking-wider align-middle`}>
+              {meta.label}
+            </span>
+          </h3>
+          <div className={`text-sm ${textMuted} mt-1`}>
+            {formatNumber(getNumericValue(food.energy_kcal, 100))} kcal, {formatMacro(getNumericValue(food.carbohydrate_g, 100))}g Carbos
+          </div>
+        </div>
+        <PlusCircle className={`w-6 h-6 ${isDarkMode ? 'text-red-400' : 'text-red-600'} flex-shrink-0`} />
+      </button>
+    );
+  };
+
   const renderSearch = () => {
+    const isBarcodeQuery = /^\d+$/.test(searchQuery.trim());
+    const filterOptions: { id: SourceFilter; label: string }[] = [
+      { id: 'all', label: 'Todas' },
+      { id: 'tbca', label: 'TBCA USP' },
+      { id: 'taco', label: 'TACO' },
+      { id: 'openfoodfacts', label: 'Open Food Facts' },
+      { id: 'usda', label: 'USDA' },
+    ];
+
     return (
       <div className={`fixed inset-0 ${bgCard} z-50 flex flex-col animate-in slide-in-from-right duration-300`}>
         {/* Header da Busca */}
@@ -499,8 +629,8 @@ export default function App() {
           </div>
         </div>
 
-        {/* Barra de Pesquisa */}
-        <div className={`p-4 ${bgCard} border-b ${borderMain} shadow-sm z-10`}>
+        {/* Barra de Pesquisa e Filtro de Fontes */}
+        <div className={`p-4 pb-3 ${bgCard} border-b ${borderMain} shadow-sm z-10 space-y-3`}>
           <div className="relative flex items-center gap-2">
             <div className="relative flex-1">
               <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
@@ -531,6 +661,27 @@ export default function App() {
               <ScanLine className="h-5 w-5" />
             </button>
           </div>
+
+          <div className="flex gap-2 overflow-x-auto pb-1">
+            {filterOptions.map((opt) => {
+              const active = sourceFilter === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  onClick={() => setSourceFilter(opt.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors border ${
+                    active
+                      ? 'bg-red-600 text-white border-red-600'
+                      : isDarkMode
+                        ? 'bg-zinc-800 text-zinc-300 border-zinc-700 hover:bg-zinc-700'
+                        : 'bg-zinc-50 text-zinc-600 border-zinc-200 hover:bg-zinc-100'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {/* Resultados */}
@@ -538,53 +689,23 @@ export default function App() {
           {searchQuery.trim() === '' ? (
             <div className={`p-8 text-center ${textMuted}`}>
               <Search className="w-12 h-12 mx-auto mb-3 opacity-20" />
-              <p>Digite o nome de um alimento para buscar na base de dados.</p>
+              <p>Digite o nome de um alimento para buscar na TACO, TBCA USP, Open Food Facts e USDA.</p>
+              {tbcaData.length > 0 && (
+                <p className="text-xs mt-3 opacity-75">
+                  Bases locais prontas: {data.length} itens TACO • {tbcaData.length} itens TBCA USP
+                </p>
+              )}
+              {isLoadingTbca && (
+                <p className="text-xs mt-3 opacity-75">Carregando tabela TBCA USP...</p>
+              )}
             </div>
           ) : (
             <div className={`divide-y ${isDarkMode ? 'divide-zinc-700' : 'divide-zinc-100'} ${bgCard}`}>
               {/* Resultados da API (Prioridade se for código de barras) */}
-              {/^\d+$/.test(searchQuery.trim()) && apiResults.map((food) => (
-                <button
-                  key={food.id}
-                  onClick={() => setSelectedFood(food)}
-                  className={`w-full text-left p-4 ${bgHover} transition-colors flex items-center justify-between border-l-4 ${food.source === 'usda' ? 'border-purple-500' : 'border-blue-500'}`}
-                >
-                  <div className="pr-4">
-                    <h3 className={`font-semibold ${textMain}`}>
-                      {food.description}
-                      <span className={`text-[10px] ml-2 px-2 py-0.5 rounded-full ${food.source === 'usda' ? (isDarkMode ? 'bg-purple-900/50 text-purple-300' : 'bg-purple-100 text-purple-800') : (isDarkMode ? 'bg-blue-900/50 text-blue-300' : 'bg-blue-100 text-blue-800')} uppercase font-bold tracking-wider align-middle`}>
-                        {food.source === 'usda' ? 'USDA' : 'Open Food Facts'}
-                      </span>
-                    </h3>
-                    <div className={`text-sm ${textMuted} mt-1`}>
-                      {formatNumber(getNumericValue(food.energy_kcal, 100))} kcal, {formatMacro(getNumericValue(food.carbohydrate_g, 100))}g Carbos
-                    </div>
-                  </div>
-                  <PlusCircle className={`w-6 h-6 ${isDarkMode ? 'text-red-400' : 'text-red-600'} flex-shrink-0`} />
-                </button>
-              ))}
+              {isBarcodeQuery && apiResults.map(renderFoodItem)}
 
-              {/* Resultados TACO */}
-              {filteredData.map((food) => (
-                <button
-                  key={food.id}
-                  onClick={() => setSelectedFood(food)}
-                  className={`w-full text-left p-4 ${bgHover} transition-colors flex items-center justify-between border-l-4 border-emerald-500`}
-                >
-                  <div className="pr-4">
-                    <h3 className={`font-semibold ${textMain}`}>
-                      {food.description}
-                      <span className={`text-[10px] ml-2 px-2 py-0.5 rounded-full ${isDarkMode ? 'bg-emerald-900/50 text-emerald-300' : 'bg-emerald-100 text-emerald-800'} uppercase font-bold tracking-wider align-middle`}>
-                        TACO
-                      </span>
-                    </h3>
-                    <div className={`text-sm ${textMuted} mt-1`}>
-                      {formatNumber(getNumericValue(food.energy_kcal, 100))} kcal, {formatMacro(getNumericValue(food.carbohydrate_g, 100))}g Carbos
-                    </div>
-                  </div>
-                  <PlusCircle className={`w-6 h-6 ${isDarkMode ? 'text-red-400' : 'text-red-600'} flex-shrink-0`} />
-                </button>
-              ))}
+              {/* Resultados Locais (TACO + TBCA USP) */}
+              {filteredData.map(renderFoodItem)}
               
               {isSearchingApi && (
                 <div className={`p-8 text-center ${textMuted}`}>
@@ -593,33 +714,18 @@ export default function App() {
                 </div>
               )}
 
-              {/* Resultados API (Se não for código de barras, aparecem depois da TACO) */}
-              {!/^\d+$/.test(searchQuery.trim()) && !isSearchingApi && apiResults.map((food) => (
-                <button
-                  key={food.id}
-                  onClick={() => setSelectedFood(food)}
-                  className={`w-full text-left p-4 ${bgHover} transition-colors flex items-center justify-between border-l-4 ${food.source === 'usda' ? 'border-purple-500' : 'border-blue-500'}`}
-                >
-                  <div className="pr-4">
-                    <h3 className={`font-semibold ${textMain}`}>
-                      {food.description}
-                      <span className={`text-[10px] ml-2 px-2 py-0.5 rounded-full ${food.source === 'usda' ? (isDarkMode ? 'bg-purple-900/50 text-purple-300' : 'bg-purple-100 text-purple-800') : (isDarkMode ? 'bg-blue-900/50 text-blue-300' : 'bg-blue-100 text-blue-800')} uppercase font-bold tracking-wider align-middle`}>
-                        {food.source === 'usda' ? 'USDA' : 'Open Food Facts'}
-                      </span>
-                    </h3>
-                    <div className={`text-sm ${textMuted} mt-1`}>
-                      {formatNumber(getNumericValue(food.energy_kcal, 100))} kcal, {formatMacro(getNumericValue(food.carbohydrate_g, 100))}g Carbos
-                    </div>
-                  </div>
-                  <PlusCircle className={`w-6 h-6 ${isDarkMode ? 'text-red-400' : 'text-red-600'} flex-shrink-0`} />
-                </button>
-              ))}
+              {/* Resultados API (Se não for código de barras, aparecem depois das tabelas brasileiras) */}
+              {!isBarcodeQuery && !isSearchingApi && apiResults.map(renderFoodItem)}
 
-              {filteredData.length === 0 && !isSearchingApi && apiResults.length === 0 && (
+              {filteredData.length === 0 && !isSearchingApi && !isLoadingTbca && apiResults.length === 0 && (
                 <div className={`p-8 text-center ${textMuted}`}>
                   Nenhum alimento encontrado.
                 </div>
               )}
+
+              <div className={`p-3 text-center text-[11px] ${textMuted}`}>
+                Fontes: TBCA (USP/FoRC) • TACO (UNICAMP) • Open Food Facts • USDA
+              </div>
             </div>
           )}
         </div>
@@ -662,7 +768,6 @@ export default function App() {
         {activeTab === 'home' && renderHome()}
         {activeTab === 'diary' && renderDiary()}
         {activeTab === 'search' && renderSearch()}
-        {activeTab === 'assistant' && <AnimalBasedAssistant isDarkMode={isDarkMode} />}
       </main>
 
       {/* Modal de Quantidade Global */}
@@ -675,6 +780,11 @@ export default function App() {
               <h3 className="text-lg font-bold text-white leading-tight">
                 {editingItem ? 'Editar - ' : ''}{selectedFood.description}
               </h3>
+              {selectedFood.source && SOURCE_META[selectedFood.source] && (
+                <span className="inline-block mt-1 text-[10px] px-2 py-0.5 rounded-full bg-white/20 text-white uppercase font-bold tracking-wider">
+                  {SOURCE_META[selectedFood.source].label}
+                </span>
+              )}
               <button 
                 onClick={() => { setSelectedFood(null); setEditingItem(null); }}
                 className="absolute top-5 right-5 text-red-200 hover:text-white transition-colors"
@@ -751,14 +861,6 @@ export default function App() {
             >
               <Book className={`w-6 h-6 ${activeTab === 'diary' ? (isDarkMode ? 'fill-red-900/50' : 'fill-red-100') : ''}`} />
               <span className="text-[10px] font-bold uppercase tracking-wider">Diário</span>
-            </button>
-
-            <button 
-              onClick={() => setActiveTab('assistant')}
-              className={`flex flex-col items-center justify-center w-full h-full space-y-1 ${activeTab === 'assistant' ? (isDarkMode ? 'text-red-400' : 'text-red-600') : `${textMuted} hover:${textMain}`}`}
-            >
-              <Sparkles className={`w-6 h-6 ${activeTab === 'assistant' ? (isDarkMode ? 'fill-red-900/50' : 'fill-red-100') : ''}`} />
-              <span className="text-[10px] font-bold uppercase tracking-wider">Assistente</span>
             </button>
           </div>
         </nav>
