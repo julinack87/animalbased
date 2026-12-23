@@ -242,7 +242,7 @@ export default function App() {
       try {
         const isBarcode = /^\d+$/.test(trimmedQuery) && trimmedQuery.length >= 8;
         const shouldSearchOff = sourceFilter === 'all' || sourceFilter === 'openfoodfacts';
-        const shouldSearchUsda = !isBarcode && (sourceFilter === 'all' || sourceFilter === 'usda');
+        const shouldSearchUsda = !isBarcode && sourceFilter === 'usda';
 
         let openFoodFactsProducts: any[] = [];
         let usdaProducts: Food[] = [];
